@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Setting } from "./models/Setting";
 
 /* ── Settings ─────────────────────────────── */
@@ -62,6 +63,24 @@ export function normalizeWhatsapp(value: string): string {
     digits = `549${digits.slice(2)}`;
   }
   return digits;
+}
+
+export function normalizeCustomerName(value: string) {
+  return value
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLocaleLowerCase("es-AR");
+}
+
+export function customerMonth(date: string) {
+  return date.slice(0, 7);
+}
+
+export function customerMonthLockKey(name: string, phone: string, date: string) {
+  const identity = `${normalizeCustomerName(name)}\u0000${phone}\u0000${customerMonth(date)}`;
+  return `customer-month:${createHash("sha256").update(identity).digest("hex")}`;
 }
 
 export async function getSettings(tenantId: string) {

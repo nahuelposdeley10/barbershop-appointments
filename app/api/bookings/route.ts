@@ -4,8 +4,11 @@ import { after, NextRequest } from "next/server";
 import { connectDB } from "@/lib/db";
 import {
   getSettings,
+  customerMonth,
+  customerMonthLockKey,
   isValidTime,
   normalizeDate,
+  normalizeCustomerName,
   normalizeWhatsapp,
   localDateStr,
   localMinutes,
@@ -26,18 +29,18 @@ import { sendBookingCreatedPush } from "@/lib/booking-push";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function normalizeCustomerName(value: string) {
-  return value
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLocaleLowerCase("es-AR");
-}
+const MAX_MONTHLY_BOOKINGS = 4;
 
 function customerLockKey(name: string, phone: string, service: string) {
   const identity = `${normalizeCustomerName(name)}\u0000${phone}\u0000${service.normalize("NFKC").toLocaleLowerCase("es-AR")}`;
   return `customer:${createHash("sha256").update(identity).digest("hex")}`;
+}
+
+function nextMonth(month: string) {
+  const [year, currentMonth] = month.split("-").map(Number);
+  const nextYear = currentMonth === 12 ? year + 1 : year;
+  const nextMonthNumber = currentMonth === 12 ? 1 : currentMonth + 1;
+  return `${nextYear}-${String(nextMonthNumber).padStart(2, "0")}`;
 }
 
 export async function POST(req: NextRequest) {
@@ -151,6 +154,7 @@ export async function POST(req: NextRequest) {
 
     const manageToken = createBookingManageToken();
     const duplicateLock = customerLockKey(cleanName, cleanPhone, cleanService);
+    const monthLock = customerMonthLockKey(cleanName, cleanPhone, d);
     const session = await mongoose.startSession();
     let booking: unknown;
     try {
@@ -160,6 +164,14 @@ export async function POST(req: NextRequest) {
         await BookingLock.findOneAndUpdate(
           { ...tenantFilter(tenantId), date: duplicateLock },
           { $setOnInsert: { tenantId, date: duplicateLock } },
+          { upsert: true, new: true, session }
+        );
+
+        // Serializa las reservas de la misma persona dentro del mes para que
+        // dos dispositivos no puedan superar el máximo simultáneamente.
+        await BookingLock.findOneAndUpdate(
+          { ...tenantFilter(tenantId), date: monthLock },
+          { $setOnInsert: { tenantId, date: monthLock } },
           { upsert: true, new: true, session }
         );
 
@@ -189,6 +201,23 @@ export async function POST(req: NextRequest) {
         });
         if (hasActiveDuplicate) {
           throw new BookingDuplicateError();
+        }
+
+        const month = customerMonth(d);
+        const monthBookings = await Booking.find({
+          ...tenantFilter(tenantId),
+          phone: cleanPhone,
+          status: { $in: ["confirmed", "done"] },
+          date: { $gte: `${month}-01`, $lt: `${nextMonth(month)}-01` },
+        })
+          .select("name")
+          .session(session)
+          .lean();
+        const monthlyCount = monthBookings.filter(
+          (item) => normalizeCustomerName(item.name) === normalizeCustomerName(cleanName)
+        ).length;
+        if (monthlyCount >= MAX_MONTHLY_BOOKINGS) {
+          throw new BookingMonthlyLimitError();
         }
 
         const openings = await Booking.find({ ...tenantFilter(tenantId), date: d, status: { $ne: "cancelled" } })
@@ -229,6 +258,12 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
+      if (err instanceof BookingMonthlyLimitError) {
+        return Response.json(
+          { error: "Alcanzaste el máximo de 4 turnos para esta persona durante este mes." },
+          { status: 409 }
+        );
+      }
       if (err instanceof BookingConflictError) {
         return Response.json(
           { error: "Ese horario está lleno en todas las sillas, elegí otro." },
@@ -240,6 +275,7 @@ export async function POST(req: NextRequest) {
       await session.endSession();
       try {
         await BookingLock.deleteOne({ ...tenantFilter(tenantId), date: duplicateLock });
+        await BookingLock.deleteOne({ ...tenantFilter(tenantId), date: monthLock });
       } catch (cleanupError) {
         logRequestError("cleanup-customer-booking-lock", id, cleanupError);
       }
@@ -293,3 +329,4 @@ export async function POST(req: NextRequest) {
 
 class BookingConflictError extends Error {}
 class BookingDuplicateError extends Error {}
+class BookingMonthlyLimitError extends Error {}
