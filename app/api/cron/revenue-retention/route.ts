@@ -3,6 +3,7 @@ import { connectDB } from "@/lib/db";
 import { localDateStr } from "@/lib/booking-logic";
 import { Tenant } from "@/lib/models/Tenant";
 import { archiveAndPruneTenant, bookingRetentionCutoff } from "@/lib/revenue-retention";
+import { completeElapsedBookingsForTenant } from "@/lib/booking-completion";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,9 +30,11 @@ export async function GET(req: NextRequest) {
       deletedBookings: 0,
       archivedBookings: 0,
       archivedAmount: 0,
+      completedBookings: 0,
     };
 
     for (const tenant of tenants) {
+      summary.completedBookings += await completeElapsedBookingsForTenant(String(tenant._id));
       const result = await archiveAndPruneTenant(String(tenant._id), before);
       summary.deletedBookings += result.deletedBookings;
       summary.archivedBookings += result.archivedBookings;

@@ -10,6 +10,7 @@ import { getAdminContext } from "@/lib/auth";
 import { Booking } from "@/lib/models/Booking";
 import { tenantFilter } from "@/lib/tenancy";
 import { recordAuditLog } from "@/lib/audit-log";
+import { completeElapsedBookingsForTenant } from "@/lib/booking-completion";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -101,6 +102,7 @@ export async function GET(req: NextRequest) {
     }
     if (!context.tenantId) return Response.json({ error: "No hay una barbería seleccionada" }, { status: 403 });
     await connectDB();
+    await completeElapsedBookingsForTenant(context.tenantId);
     const search = req.nextUrl.searchParams;
     const filter: Record<string, string> = { ...tenantFilter(context.tenantId) };
     const date = search.get("date");

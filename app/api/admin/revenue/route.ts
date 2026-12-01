@@ -5,6 +5,7 @@ import { localDateStr } from "@/lib/booking-logic";
 import { getAdminContext } from "@/lib/auth";
 import { Booking } from "@/lib/models/Booking";
 import { RevenueArchive } from "@/lib/models/RevenueArchive";
+import { completeElapsedBookingsForTenant } from "@/lib/booking-completion";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -126,6 +127,7 @@ export async function GET(req: NextRequest) {
     }
     if (!context.tenantId) return Response.json({ error: "No hay una barbería seleccionada" }, { status: 403 });
     await connectDB();
+    await completeElapsedBookingsForTenant(context.tenantId);
     const today = localDateStr(new Date());
     const ranges = getRanges(
       today,
