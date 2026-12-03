@@ -2,14 +2,11 @@ import { NextRequest } from "next/server";
 import { connectDB } from "@/lib/db";
 import { hashBookingManageToken, verifyBookingPassword } from "@/lib/booking-access";
 import {
-  customerMonth,
-  customerMonthLockKey,
   getSettings,
   isValidTime,
   localDateStr,
   localMinutes,
   normalizeDate,
-  normalizeCustomerName,
   overlaps,
   toMinutes,
   weekdayForDate,
@@ -171,11 +168,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
       if (booking.status === "done") throw new BookingManageError("done");
 
       const lockDates = [...new Set([booking.date, date])].sort();
-      const lockKeys = [
-        ...lockDates,
-        customerMonthLockKey(booking.name, booking.phone, date),
-      ];
-      for (const lockDate of lockKeys) {
+      for (const lockDate of lockDates) {
         await BookingLock.findOneAndUpdate(
           { ...tenantFilter(tenantId), date: lockDate },
           { $setOnInsert: { tenantId, date: lockDate } },
@@ -193,23 +186,6 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
         overlaps(start, service.duration, toMinutes(item.time), item.duration)
       ).length;
       if (occupied >= capacity) throw new BookingManageError("conflict");
-
-      const month = customerMonth(date);
-      const nextMonth = nextCalendarMonth(month);
-      const monthBookings = await Booking.find({
-        ...tenantFilter(tenantId),
-        _id: { $ne: booking._id },
-        phone: booking.phone,
-        status: { $in: ["confirmed", "done"] },
-        date: { $gte: `${month}-01`, $lt: `${nextMonth}-01` },
-      })
-        .select("name")
-        .session(session)
-        .lean();
-      const monthlyCount = monthBookings.filter(
-        (item) => normalizeCustomerName(item.name) === normalizeCustomerName(booking.name)
-      ).length;
-      if (monthlyCount >= 4) throw new BookingManageError("monthly-limit");
 
       booking.service = service.name;
       booking.duration = service.duration;
@@ -231,12 +207,6 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
       if (error.reason === "cancelled") return Response.json({ error: "El turno ya está cancelado" }, { status: 409 });
       if (error.reason === "done") return Response.json({ error: "Este turno ya fue completado" }, { status: 409 });
       if (error.reason === "conflict") return Response.json({ error: "Ese horario ya no está disponible" }, { status: 409 });
-      if (error.reason === "monthly-limit") {
-        return Response.json(
-          { error: "Alcanzaste el máximo de 4 turnos para esta persona durante este mes." },
-          { status: 409 }
-        );
-      }
     }
     console.error(error);
     return Response.json({ error: "No pudimos actualizar el turno" }, { status: 500 });
@@ -246,14 +216,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
 }
 
 class BookingManageError extends Error {
-  constructor(public reason: "not-found" | "cancelled" | "done" | "conflict" | "unauthorized" | "monthly-limit") {
+  constructor(public reason: "not-found" | "cancelled" | "done" | "conflict" | "unauthorized") {
     super(reason);
   }
-}
-
-function nextCalendarMonth(month: string) {
-  const [year, currentMonth] = month.split("-").map(Number);
-  const nextYear = currentMonth === 12 ? year + 1 : year;
-  const nextMonth = currentMonth === 12 ? 1 : currentMonth + 1;
-  return `${nextYear}-${String(nextMonth).padStart(2, "0")}`;
 }
