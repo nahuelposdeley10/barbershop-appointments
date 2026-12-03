@@ -1,12 +1,10 @@
 import mongoose from "mongoose";
-import { createHash } from "node:crypto";
 import { after, NextRequest } from "next/server";
 import { connectDB } from "@/lib/db";
 import {
   getSettings,
   isValidTime,
   normalizeDate,
-  normalizeCustomerName,
   normalizeWhatsapp,
   localDateStr,
   localMinutes,
@@ -31,11 +29,6 @@ import { sendBookingCreatedPush } from "@/lib/booking-push";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function customerLockKey(name: string, phone: string, service: string) {
-  const identity = `${normalizeCustomerName(name)}\u0000${phone}\u0000${service.normalize("NFKC").toLocaleLowerCase("es-AR")}`;
-  return `customer:${createHash("sha256").update(identity).digest("hex")}`;
-}
 
 export async function POST(req: NextRequest) {
   const id = requestId(req);
@@ -147,20 +140,11 @@ export async function POST(req: NextRequest) {
     }
 
     const manageToken = createBookingManageToken();
-    const duplicateLock = customerLockKey(cleanName, cleanPhone, cleanService);
     const activeBookingLock = activeBookingLockKey(cleanName, cleanPhone);
     const session = await mongoose.startSession();
     let booking: unknown;
     try {
       await session.withTransaction(async () => {
-        // Serializa intentos del mismo cliente para impedir duplicados incluso
-        // si llegan dos solicitudes simultáneas o desde dispositivos distintos.
-        await BookingLock.findOneAndUpdate(
-          { ...tenantFilter(tenantId), date: duplicateLock },
-          { $setOnInsert: { tenantId, date: duplicateLock } },
-          { upsert: true, new: true, session }
-        );
-
         // Serializa las reservas de la misma persona para que dos dispositivos
         // no puedan superar el máximo de reservas activas simultáneamente.
         await BookingLock.findOneAndUpdate(
@@ -175,27 +159,6 @@ export async function POST(req: NextRequest) {
           { $setOnInsert: { tenantId, date: d } },
           { upsert: true, new: true, session }
         );
-
-        const normalizedName = normalizeCustomerName(cleanName);
-        const possibleDuplicates = await Booking.find({
-          ...tenantFilter(tenantId),
-          phone: cleanPhone,
-          service: cleanService,
-          status: "confirmed",
-          date: { $gte: today },
-        })
-          .select("name date time duration")
-          .session(session)
-          .lean();
-        const hasActiveDuplicate = possibleDuplicates.some((item) => {
-          if (normalizeCustomerName(item.name) !== normalizedName) return false;
-          if (item.date > today) return true;
-          if (!isValidTime(item.time)) return true;
-          return toMinutes(item.time) + Math.max(0, item.duration || 0) > nowMinutes;
-        });
-        if (hasActiveDuplicate) {
-          throw new BookingDuplicateError();
-        }
 
         const activeCount = await countActiveBookingsForPassword({
           tenantId,
@@ -241,12 +204,6 @@ export async function POST(req: NextRequest) {
         booking = created[0].toObject();
       });
     } catch (err) {
-      if (err instanceof BookingDuplicateError) {
-        return Response.json(
-          { error: "Ya tenés una reserva activa para este servicio. No podés reservar otra hasta completar o cancelar la actual." },
-          { status: 409 }
-        );
-      }
       if (err instanceof ActiveBookingLimitError) {
         return Response.json(
           { error: "Ya alcanzaste el máximo de 4 reservas activas con estos datos. Cancelá una o esperá a que se complete para reservar otra." },
@@ -263,7 +220,6 @@ export async function POST(req: NextRequest) {
     } finally {
       await session.endSession();
       try {
-        await BookingLock.deleteOne({ ...tenantFilter(tenantId), date: duplicateLock });
         await BookingLock.deleteOne({ ...tenantFilter(tenantId), date: activeBookingLock });
       } catch (cleanupError) {
         logRequestError("cleanup-customer-booking-lock", id, cleanupError);
@@ -317,5 +273,4 @@ export async function POST(req: NextRequest) {
 }
 
 class BookingConflictError extends Error {}
-class BookingDuplicateError extends Error {}
 class ActiveBookingLimitError extends Error {}
